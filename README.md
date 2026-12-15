@@ -1,8 +1,11 @@
 # LifecycleZero
 
+[![XERJ Corpus Hub Contributor](https://hub.xerj.org/contributors/HamzaKhanBUIC/badge.svg)](https://hub.xerj.org/contributors/HamzaKhanBUIC)
+
 > A Next.js + DynamoDB console that ingests signed telemetry from workstations, flags risky local-AI processes, and lets an admin isolate a host in one atomic transaction — because security teams have no view of what local LLMs do on developer laptops.
 
-**Status:** Hackathon prototype · 161 commits, Jun–Aug 2026, all by Hamza Imran
+**Status:** Hackathon prototype (security hardening & unit tests merged via PR #1, Oct 28, 2026) · Jun–Aug 2026 (hardened Oct 2026), by Hamza Imran
+**Reference Implementation:** Commit [`34ea4803da`](https://github.com/HamzaKhanBUIC/LifecycleZero-Database-Level-Local-AI-Governance-Threat-Isolation/commit/34ea4803dadb954ba511a533fee4a099ff6ec415) (13-file multi-tenant session auth isolation via `requireTenant()`) was selected as a public reference implementation on [XERJ Corpus Hub](https://hub.xerj.org/contributors/HamzaKhanBUIC).
 **Demo:** [Video](https://youtu.be/o0Iphx-f4z8) · [Live app](https://lifecycle-zero.vercel.app)
 
 ---
@@ -62,7 +65,7 @@ The README commands were read against `package.json` scripts; they have not been
 
 ## Configuration & Environment
 
-Read from code in `src/` and `scripts/`. There is no `.env.example` on `main`.
+Copy [`.env.example`](.env.example) to `.env.local` and fill in values (documented from code in `src/` and `scripts/`). Endpoints configured with required secrets fail closed (`HTTP 500`) when unset.
 
 | Variable | Used for |
 | :--- | :--- |
@@ -70,22 +73,29 @@ Read from code in `src/` and `scripts/`. There is no `.env.example` on `main`.
 | `DYNAMODB_TABLE` | Table name |
 | `AWS_REGION` | AWS region |
 | `AWS_KMS_KEY_ARN` | Optional KMS key used when provisioning the table and SQS queue (`scripts/provision-*.ts`) |
-| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Clerk sign-in |
-| `NEXT_PUBLIC_SKIP_CLERK` | Skips Clerk for local/sandbox use |
-| `AGENT_API_KEY` | Enrollment/ingest key shared with the agent |
+| `SQS_QUEUE_URL` | Optional SQS queue URL for async telemetry worker processing |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | Clerk sign-in and session auth |
+| `NEXT_PUBLIC_SKIP_CLERK` | `"true"` disables Clerk for local development (only the default sandbox tenant is reachable) |
+| `STRIPE_WEBHOOK_SECRET`, `CLERK_WEBHOOK_SECRET` | Required webhook signing secrets (`CLERK_WEBHOOK_SIGNING_SECRET` also accepted) |
+| `AGENT_API_KEY` | Required global enrollment key shared with endpoint agents for `/api/ingest` |
 | `INGEST_URL`, `TENANT_ID` | Agent: where to post and which tenant |
-| `OLLAMA_HOST`, `OLLAMA_MODEL` | Local model endpoint and name (defaults `http://localhost:11434`, `llama3`) |
-| `ADMIN_ROTATION_SECRET` | Token for the rotate-key webhook stub |
-| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Optional rate-limit backing store |
+| `OLLAMA_HOST`, `OLLAMA_MODEL`, `OLLAMA_ALLOWED_HOSTS` | Local model endpoint, model name (default `llama3`), and SSRF host allow-list |
+| `ADMIN_ROTATION_SECRET` | Required admin token (`X-Admin-Token`) for `/api/webhooks/rotate-key` |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Optional rate-limit backing store (falls back to in-memory store when unset) |
 
 ## Testing & Verification
 
 ```bash
-npx tsc --noEmit            # typechecks
-npm run test:integration    # needs DynamoDB Local running (npm run db:local)
+npm test                    # 21 Vitest unit tests across 3 files (mocked DynamoDB/Clerk)
+npm run lint                # ESLint
+npx tsc --noEmit            # TypeScript typecheck
+npm run build               # Next.js production build
+npm run test:integration    # integration script; requires DynamoDB Local (npm run db:local)
 ```
 
-There are no unit tests on `main`. The integration script is the only test.
+- **Unit tests (`tests/unit/`):** 21 Vitest tests across 3 files ([`ingest.test.ts`](tests/unit/ingest.test.ts): 4 tests, [`tenant.test.ts`](tests/unit/tenant.test.ts): 9 tests, [`webhooks.test.ts`](tests/unit/webhooks.test.ts): 8 tests) covering fail-closed `/api/ingest` and `/api/webhooks/rotate-key`, `requireTenant()` session/sandbox isolation and `upgradeTenantPlanAction`, and Stripe/Clerk webhook signature verification.
+- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `npm run lint`, `npm test`, and `npm run build` on pushes and PRs to `main` (green on `main`).
+- **Integration script:** `scripts/test-integration.ts` runs against a live DynamoDB Local instance.
 
 ## Architectural Decisions & Trade-offs
 
@@ -96,14 +106,14 @@ There are no unit tests on `main`. The integration script is the only test.
 
 ## Limitations & Roadmap
 
-- **Telemetry is partly simulated.** In `scripts/lifecycle-agent.ts`, CPU, RAM, the process list and hardware UUID are real. `filesAccessed` and `networkEgress` are generated with `Math.random()` (about 15% of samples are synthetic "threats").
+- **Demo endpoint file/network events are simulated.** In `scripts/lifecycle-agent.ts`, CPU, RAM, the process list and hardware UUID are read from the host, while `filesAccessed` and `networkEgress` are generated with `Math.random()` (about 15% of samples are synthetic "threats").
 - **"Hardware attestation" is a string compare** of the UUID, skipped if the request omits it. It is not cryptographic attestation.
 - **Detection does not isolate.** Isolation is a manual console action.
-- **Audit exports are hard-coded** to the sandbox tenant `org_demo_123`.
-- **The live app runs in a sandbox mode** that bypasses Clerk by design; do not put real data in it.
-- **Known security gaps on `main`:** webhook signatures, tenant selection in server actions and fallback keys are addressed in [open PR #1](https://github.com/HamzaKhanBUIC/LifecycleZero-Database-Level-Local-AI-Governance-Threat-Isolation/pull/1), which is not merged. Until it is, treat this as a demo, not a deployable product.
-- Enrollment keys are global rather than per tenant; the rate limiter is in-memory and per instance.
-- The dashboard tests Ollama from the browser while evaluation runs on the server, so a local model cannot be used from the hosted app.
+- **Audit exports are tenant-scoped.** `/api/export/audit` and `/api/export/audit/csv` call `requireTenant()` (`401` when signed out) and export only the caller's session or selected sandbox tenant.
+- **Sandbox demo mode:** `?demo=true` or the sandbox cookie exposes only the fixed public sandbox tenants (`org_demo_123`, `org_fintech_456`, `org_healthco_789`); do not put real data in the public sandbox.
+- **Phase 1 security hardening is merged on `main`** ([PR #1](https://github.com/HamzaKhanBUIC/LifecycleZero-Database-Level-Local-AI-Governance-Threat-Isolation/pull/1), merged Oct 28, 2026): added `requireTenant()` session-only tenant derivation, Stripe/Clerk webhook verification, fail-closed `AGENT_API_KEY` and `ADMIN_ROTATION_SECRET` checks, Ollama SSRF allow-listing (`OLLAMA_ALLOWED_HOSTS`) without TLS bypass, removal of pre-filled sign-in credentials, and Vitest unit tests.
+- **Remaining prototype limitations:** Enrollment keys (`AGENT_API_KEY`) are global rather than per tenant, `/api/webhooks/rotate-key` stubs AWS Secrets Manager persistence for demo inspection, and the rate limiter falls back to an in-memory per-instance map when Upstash Redis is unset.
+- The dashboard checks Ollama connectivity from the browser while risk evaluation runs on the server, so a developer's local Ollama model cannot be reached from a hosted deployment.
 
 ## License
 
